@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alerta Mphakathi</title>
+<body style="font:18px system-ui;max-width:28rem;margin:2rem auto;padding:0 1rem">
+<h1>Alerta Mphakathi</h1>
+<p>Test only. Record acted scenes. Leaving an alert untaken sends a WhatsApp.</p>
+<p><input id="email" type="email" placeholder="Reporter email"></p>
+<p><input id="password" type="password" placeholder="Password"></p>
+<button id="rec" style="font-size:1.4rem;padding:1rem 2rem;background:#c8102e;color:#fff;border:0;border-radius:8px">RECORD</button>
+<p id="status" role="status"></p>
+<video id="vid" muted playsinline style="width:100%;background:#000"></video>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const URL_ = "https://uifntaknerpggkcnlvyl.supabase.co";
+const KEY = "sb_publishable_BabBPJN_7LB6uZHztpJrVg_8xkoqsJm";
+const $ = id => document.getElementById(id);
+let db, stream, recorder, live = false, busy = false, n = 0, sent = 0, failed = 0, incident;
+
+const say = t => $("status").textContent = t;
+const position = () => new Promise(done =>
+  navigator.geolocation.getCurrentPosition(
+    p => done({ lat: p.coords.latitude, lng: p.coords.longitude }),
+    () => done({}),
+    { timeout: 5000, maximumAge: 60000 }));
+
+const progress = () => say((live ? "RECORDING. " : "Stopped. ") +
+  "Alert sent. Clips uploaded: " + sent + (failed ? ", failed: " + failed : ""));
+
+async function upload(blob, number) {
+  const type = blob.type.split(";")[0];
+  const path = incident + "/" + String(number).padStart(3, "0") + (type.includes("mp4") ? ".mp4" : ".webm");
+  let error;
+  for (let tries = 0; tries < 3; tries++) {
+    ({ error } = await db.storage.from("evidence").upload(path, blob, { contentType: type }));
+    if (!error) { sent++; return progress(); }
+  }
+  failed++;
+  say("Upload failed: " + error.message);
+}
+
+// Each clip is a complete video, so every upload can be played on its own.
+function clip() {
+  const parts = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => parts.push(e.data);
+  recorder.onstop = () => {
+    upload(new Blob(parts, { type: recorder.mimeType || "video/webm" }), n++);
+    if (live) clip();
+    else { stream.getTracks().forEach(t => t.stop()); $("vid").srcObject = null; }
+  };
+  recorder.start();
+  const current = recorder;
+  setTimeout(() => { if (current.state === "recording") current.stop(); }, 5000);
+}
+
+function stop() {
+  live = false;
+  $("rec").textContent = "RECORD";
+  if (recorder && recorder.state === "recording") recorder.stop();
+  progress();
+}
+
+$("rec").onclick = async () => {
+  if (live) return stop();
+  if (busy) return;
+  busy = true;
+  try {
+    incident = undefined;
+    say("Sending alert…");
+    db = supabase.createClient(URL_, KEY, { auth: { persistSession: false } });
+    const login = await db.auth.signInWithPassword({ email: $("email").value, password: $("password").value });
+    if (login.error) throw login.error;
+    const { data, error } = await db.from("incidents").insert(await position()).select().single();
+    if (error) throw error;
+    incident = data.id; n = sent = failed = 0;
+    say("Alert sent. Starting camera…");
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: 640 }, audio: true });
+    $("vid").srcObject = stream;
+    await $("vid").play();
+    live = true;
+    $("rec").textContent = "STOP";
+    progress();
+    clip();
+  } catch (e) {
+    say((incident ? "Alert was sent, but: " : "Error: ") + e.message);
+  } finally {
+    busy = false;
+  }
+};
+</script>

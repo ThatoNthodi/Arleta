@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alerta Mphakathi responder</title>
+<body style="font:18px system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem">
+<h1>Responder</h1>
+<p>Test only. Drills, not real emergencies.</p>
+<p><input id="email" type="email" placeholder="Responder email" autocomplete="off"></p>
+<p><input id="password" type="password" placeholder="Password" autocomplete="new-password"></p>
+<button id="go">Start watching</button>
+<p id="status" role="status"></p>
+<div id="list"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const URL_ = "https://uifntaknerpggkcnlvyl.supabase.co";
+const KEY = "sb_publishable_BabBPJN_7LB6uZHztpJrVg_8xkoqsJm";
+const $ = id => document.getElementById(id);
+let db, me, timer;
+
+const cards = new Map();
+
+async function play(id, video, note) {
+  const files = await db.storage.from("evidence").list(id, { sortBy: { column: "name", order: "asc" } });
+  if (files.error) { note.textContent = "Error: " + files.error.message; return; }
+  if (!files.data.length) { note.textContent = "No footage yet."; return; }
+  const signed = await db.storage.from("evidence").createSignedUrls(files.data.map(f => id + "/" + f.name), 600);
+  if (signed.error) { note.textContent = "Error: " + signed.error.message; return; }
+  let n = 0;
+  const next = () => {
+    note.textContent = "Clip " + (n + 1) + " of " + signed.data.length;
+    video.src = signed.data[n].signedUrl;
+    video.play().catch(() => {});
+  };
+  video.onended = () => { if (++n < signed.data.length) next(); else note.textContent = "End. Press Watch footage to check for new clips."; };
+  video.hidden = false;
+  next();
+}
+
+function makeCard(i) {
+  const add = (tag, text) => {
+    const el = document.createElement(tag);
+    if (text) el.textContent = text;
+    box.append(el, " ");
+    return el;
+  };
+  const box = document.createElement("div");
+  box.style.cssText = "border:2px solid #c8102e;border-radius:8px;padding:12px;margin:12px 0";
+  const text = add("p");
+  if (i.lat != null) {
+    const map = add("a", "Open map");
+    map.href = "https://www.google.com/maps?q=" + Number(i.lat) + "," + Number(i.lng);
+    map.target = "_blank";
+  } else add("span", "No location.");
+  const take = add("button", "I'm handling this");
+  const watch = add("button", "Watch footage");
+  const note = add("p");
+  const video = add("video");
+  video.controls = true; video.hidden = true; video.style.width = "100%";
+  watch.onclick = () => play(i.id, video, note);
+  take.onclick = async () => {
+    const { data, error } = await db.from("incidents")
+      .update({ status: "acknowledged", responder_id: me, acknowledged_at: new Date().toISOString() })
+      .eq("id", i.id).in("status", ["open", "escalated"]).select();
+    $("status").textContent = error ? "Error: " + error.message
+      : data.length ? "You took the alert." : "Not taken: already handled, or this account is not a responder.";
+    load();
+  };
+  return { box, text, take };
+}
+
+async function load() {
+  const { data, error } = await db.from("incidents").select("*")
+    .neq("status", "closed").order("created_at", { ascending: false }).limit(5);
+  if (error) { $("status").textContent = "Error: " + error.message; return; }
+  data.slice().reverse().forEach(i => {
+    let c = cards.get(i.id);
+    if (!c) { c = makeCard(i); cards.set(i.id, c); $("list").prepend(c.box); }
+    c.text.textContent = "Alert at " + new Date(i.created_at).toLocaleTimeString() + " (" + i.status + ")";
+    c.take.hidden = !["open", "escalated"].includes(i.status);
+  });
+}
+
+$("go").onclick = async () => {
+  db = supabase.createClient(URL_, KEY, { auth: { persistSession: false } });
+  const { data, error } = await db.auth.signInWithPassword({
+    email: $("email").value, password: $("password").value });
+  if (error) { $("status").textContent = "Error: " + error.message; return; }
+  me = data.user.id;
+  $("status").textContent = "Watching. Checks every 5 seconds.";
+  clearInterval(timer);
+  cards.clear();
+  $("list").replaceChildren();
+  load();
+  timer = setInterval(load, 5000);
+};
+</script>
